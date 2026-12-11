@@ -2,7 +2,7 @@
 //!
 //! One account system: the Supabase project at `DEFAULT_URL`. On the web,
 //! `web-console` runs the GitHub OAuth + PKCE flow and stores the session in
-//! localStorage under `rcad.session`; `creator` web and `ocad` web are served
+//! localStorage under `rcad.session`; `creator` web and `harn` web are served
 //! from the same origin and read the same entry. On the desktop,
 //! [`SupabaseAccount`] runs the same provider's authorization-code + PKCE flow
 //! against a loopback redirect ([`Config`]), so the signed-in user and the

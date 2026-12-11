@@ -1,8 +1,8 @@
 //! Project packages: a whole storage tree packed into one zip archive.
 //!
 //! The archive keeps the root directory's own name at the top level, so an
-//! unpack lands a self-contained project directory (a package of `ocad-web`
-//! holds `ocad-web/…` and nothing else).
+//! unpack lands a self-contained project directory (a package of `harn-web`
+//! holds `harn-web/…` and nothing else).
 
 use std::io::Write as _;
 
@@ -118,9 +118,9 @@ mod tests {
 
     fn tree() -> std::collections::BTreeMap<String, Vec<u8>> {
         [
-            ("ocad-web/project.ocad.toml".to_string(), b"project".to_vec()),
+            ("harn-web/project.harn.toml".to_string(), b"project".to_vec()),
             (
-                "ocad-web/_ocad/conversations/s-board/events.jsonl".to_string(),
+                "harn-web/_harn/conversations/s-board/events.jsonl".to_string(),
                 b"{}\n".to_vec(),
             ),
             (
@@ -138,7 +138,7 @@ mod tests {
         let provider = std::sync::Arc::new(Memory { tree: tree() });
         let mut storage = storage;
         storage.register("memory", provider);
-        let bytes = futures_executor::block_on(pack_tree(&storage, "memory", "ocad-web"))
+        let bytes = futures_executor::block_on(pack_tree(&storage, "memory", "harn-web"))
             .expect("the pack builds");
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("zip reads");
         let mut names = Vec::new();
@@ -149,8 +149,8 @@ mod tests {
         assert_eq!(
             names,
             [
-                "ocad-web/_ocad/conversations/s-board/events.jsonl",
-                "ocad-web/project.ocad.toml",
+                "harn-web/_harn/conversations/s-board/events.jsonl",
+                "harn-web/project.harn.toml",
             ]
         );
     }
