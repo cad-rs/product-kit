@@ -305,6 +305,7 @@ fn listen_pointer<C: ViewportContent>(
 ) {
     let view = window.current_view();
     let origin = hitbox.bounds.origin;
+    let pointer_inside = Rc::new(std::cell::Cell::new(false));
     window.on_mouse_event({
         let (viewport, hitbox) = (viewport.clone(), hitbox.clone());
         move |event: &MouseDownEvent, phase, window, cx| {
@@ -326,6 +327,7 @@ fn listen_pointer<C: ViewportContent>(
     });
     window.on_mouse_event({
         let (viewport, hitbox) = (viewport.clone(), hitbox.clone());
+        let pointer_inside = pointer_inside.clone();
         move |event: &MouseMoveEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble {
                 return;
@@ -340,8 +342,18 @@ fn listen_pointer<C: ViewportContent>(
             }
             let hovered = hitbox.is_hovered(window);
             if !dragging && !hovered {
+                if pointer_inside.replace(false) {
+                    // The pointer left the viewport: let the content drop its
+                    // hover feedback (`mouse_pos: None`).
+                    let mut input = ViewportInput::default();
+                    input.scale_factor = window.scale_factor();
+                    if viewport.feed(input) {
+                        cx.notify(view);
+                    }
+                }
                 return;
             }
+            pointer_inside.set(true);
             let button = if dragging { event.pressed_button } else { None };
             if viewport.feed(pointer_input(
                 button,
@@ -393,7 +405,9 @@ fn listen_pointer<C: ViewportContent>(
             }
         }
     });
+    let exit_hitbox = hitbox.clone();
     let hitbox = hitbox.clone();
+    let pinch_viewport = viewport.clone();
     window.on_mouse_event(move |event: &gpui::PinchEvent, phase, window, cx| {
         if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
             let mut input = pointer_input(
@@ -404,9 +418,24 @@ fn listen_pointer<C: ViewportContent>(
                 window.scale_factor(),
             );
             input.pinch = Some(1.0 + event.delta);
-            if viewport.borrow_mut().feed(input) {
+            if pinch_viewport.borrow_mut().feed(input) {
                 cx.notify(view);
             }
+        }
+    });
+    // Pointer exit: tell the content the pointer left so hover highlight and
+    // hover tint do not stay stuck after moving out to a panel or the window
+    // edge. The content sees `mouse_pos: None`.
+    let exit_viewport = viewport;
+    window.on_mouse_event(move |event: &gpui::MouseExitEvent, phase, window, cx| {
+        if phase != DispatchPhase::Bubble || exit_hitbox.bounds.contains(&event.position) {
+            return;
+        }
+        pointer_inside.set(false);
+        let mut input = ViewportInput::default();
+        input.scale_factor = window.scale_factor();
+        if exit_viewport.borrow_mut().feed(input) {
+            cx.notify(view);
         }
     });
 }
