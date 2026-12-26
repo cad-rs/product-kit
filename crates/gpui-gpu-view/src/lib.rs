@@ -48,20 +48,55 @@ pub use present::{
 
 // ---- the viewport slot contract ----
 
-/// One pointer or wheel event over a viewport. `mouse_pos` is in window
-/// logical pixels.
+/// One pointer, wheel or gesture event over a viewport.
 ///
-/// Drag = orbit, Shift+drag = pan, wheel = zoom; the mapping belongs to the
-/// renderer, the slot only forwards the raw input.
-#[derive(Default, Clone, Copy, Debug)]
+/// `mouse_pos` is relative to the viewport's top-left corner in logical
+/// pixels (`scale_factor` converts it to device pixels when a renderer needs
+/// the pixel size its target was allocated at). The mapping of buttons,
+/// modifiers and scroll to camera navigation belongs to the renderer; the
+/// slot only forwards the raw input.
+#[derive(Clone, Copy, Debug)]
 pub struct ViewportInput {
     pub mouse_pos: Option<gpui::Point<Pixels>>,
     /// The left button is held.
     pub mouse_down: bool,
+    /// The middle button is held.
+    pub middle_down: bool,
+    /// The right button is held.
+    pub right_down: bool,
     pub shift: bool,
-    /// Wheel travel in pixels (a line counts as [`DEFAULT_WHEEL_LINE_PIXELS`]
-    /// unless the product overrides it).
+    pub ctrl: bool,
+    pub alt: bool,
+    /// Device pixels per logical pixel for this viewport's window.
+    pub scale_factor: f32,
+    /// Vertical wheel / trackpad travel in logical pixels (a line counts as
+    /// [`DEFAULT_WHEEL_LINE_PIXELS`] unless the product overrides it).
     pub scroll: Option<f32>,
+    /// Horizontal wheel / trackpad travel in logical pixels.
+    pub scroll_x: f32,
+    /// True when the scroll came from a precise device (trackpad / touch).
+    pub scroll_precise: bool,
+    /// Pinch zoom multiplier (1.0 = no change, > 1 zooms in).
+    pub pinch: Option<f32>,
+}
+
+impl Default for ViewportInput {
+    fn default() -> Self {
+        Self {
+            mouse_pos: None,
+            mouse_down: false,
+            middle_down: false,
+            right_down: false,
+            shift: false,
+            ctrl: false,
+            alt: false,
+            scale_factor: 1.0,
+            scroll: None,
+            scroll_x: 0.0,
+            scroll_precise: false,
+            pinch: None,
+        }
+    }
 }
 
 /// The scene projection a renderer reports. The renderer owns the default

@@ -90,6 +90,53 @@ pub fn scroll_pixels(delta: ScrollDelta) -> f32 {
     }
 }
 
+/// Two-axis wheel / trackpad travel in logical pixels plus whether the
+/// event came from a precise device (trackpad / touch).
+fn scroll_pixels_xy(delta: ScrollDelta) -> (f32, f32, bool) {
+    let precise = delta.precise();
+    match delta {
+        ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y), precise),
+        ScrollDelta::Lines(p) => (
+            p.x * wheel_line_pixels(),
+            p.y * wheel_line_pixels(),
+            precise,
+        ),
+    }
+}
+
+/// Pointer position relative to the viewport's top-left corner.
+fn local_point(position: gpui::Point<Pixels>, origin: gpui::Point<Pixels>) -> gpui::Point<Pixels> {
+    gpui::Point {
+        x: position.x - origin.x,
+        y: position.y - origin.y,
+    }
+}
+
+/// Raw GPU-input payload for one pointer event. `button` is the button held
+/// after the event (None for a release or a plain hover).
+fn pointer_input(
+    button: Option<MouseButton>,
+    position: gpui::Point<Pixels>,
+    origin: gpui::Point<Pixels>,
+    modifiers: gpui::Modifiers,
+    scale_factor: f32,
+) -> ViewportInput {
+    ViewportInput {
+        mouse_pos: Some(local_point(position, origin)),
+        mouse_down: button == Some(MouseButton::Left),
+        middle_down: button == Some(MouseButton::Middle),
+        right_down: button == Some(MouseButton::Right),
+        shift: modifiers.shift,
+        ctrl: modifiers.control,
+        alt: modifiers.alt,
+        scale_factor,
+        scroll: None,
+        scroll_x: 0.0,
+        scroll_precise: false,
+        pinch: None,
+    }
+}
+
 thread_local! {
     /// See [`suspend_viewport_input`].
     static INPUT_SUSPENDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -257,22 +304,21 @@ fn listen_pointer<C: ViewportContent>(
     viewport: Rc<RefCell<Viewport<C>>>,
 ) {
     let view = window.current_view();
+    let origin = hitbox.bounds.origin;
     window.on_mouse_event({
         let (viewport, hitbox) = (viewport.clone(), hitbox.clone());
         move |event: &MouseDownEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble
-                && event.button == MouseButton::Left
-                && hitbox.is_hovered(window)
-            {
+            if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
                 window.capture_pointer(hitbox.id);
                 let mut viewport = viewport.borrow_mut();
                 viewport.pressed = true;
-                if viewport.feed(ViewportInput {
-                    mouse_pos: Some(event.position),
-                    mouse_down: true,
-                    shift: event.modifiers.shift,
-                    scroll: None,
-                }) {
+                if viewport.feed(pointer_input(
+                    Some(event.button),
+                    event.position,
+                    origin,
+                    event.modifiers,
+                    window.scale_factor(),
+                )) {
                     cx.notify(view);
                 }
             }
@@ -287,53 +333,80 @@ fn listen_pointer<C: ViewportContent>(
             let mut viewport = viewport.borrow_mut();
             // A drag that began here keeps feeding the viewport wherever the
             // pointer goes; otherwise only moves over it count.
-            let dragging = viewport.pressed && event.dragging();
+            let dragging = viewport.pressed && event.pressed_button.is_some();
             if !dragging {
                 // The release happened elsewhere.
                 viewport.pressed = false;
             }
-            if (dragging || hitbox.is_hovered(window))
-                && viewport.feed(ViewportInput {
-                    mouse_pos: Some(event.position),
-                    mouse_down: dragging,
-                    shift: event.modifiers.shift,
-                    scroll: None,
-                })
-            {
+            let hovered = hitbox.is_hovered(window);
+            if !dragging && !hovered {
+                return;
+            }
+            let button = if dragging { event.pressed_button } else { None };
+            if viewport.feed(pointer_input(
+                button,
+                event.position,
+                origin,
+                event.modifiers,
+                window.scale_factor(),
+            )) {
                 cx.notify(view);
             }
         }
     });
     window.on_mouse_event({
         let viewport = viewport.clone();
-        move |event: &MouseUpEvent, phase, _window, cx| {
-            if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+        move |event: &MouseUpEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble {
                 let mut viewport = viewport.borrow_mut();
                 if std::mem::take(&mut viewport.pressed)
-                    && viewport.feed(ViewportInput {
-                        mouse_pos: Some(event.position),
-                        mouse_down: false,
-                        shift: event.modifiers.shift,
-                        scroll: None,
-                    })
+                    && viewport.feed(pointer_input(
+                        None,
+                        event.position,
+                        origin,
+                        event.modifiers,
+                        window.scale_factor(),
+                    ))
                 {
                     cx.notify(view);
                 }
             }
         }
     });
-    let hitbox = hitbox.clone();
+    let scroll_hitbox = hitbox.clone();
+    let scroll_viewport = viewport.clone();
     window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-        if phase == DispatchPhase::Bubble
-            && hitbox.is_hovered(window)
-            && viewport.borrow_mut().feed(ViewportInput {
-                mouse_pos: Some(event.position),
-                mouse_down: false,
-                shift: event.modifiers.shift,
-                scroll: Some(scroll_pixels(event.delta)),
-            })
-        {
-            cx.notify(view);
+        if phase == DispatchPhase::Bubble && scroll_hitbox.is_hovered(window) {
+            let (scroll_x, scroll, precise) = scroll_pixels_xy(event.delta);
+            let mut input = pointer_input(
+                None,
+                event.position,
+                origin,
+                event.modifiers,
+                window.scale_factor(),
+            );
+            input.scroll = Some(scroll);
+            input.scroll_x = scroll_x;
+            input.scroll_precise = precise;
+            if scroll_viewport.borrow_mut().feed(input) {
+                cx.notify(view);
+            }
+        }
+    });
+    let hitbox = hitbox.clone();
+    window.on_mouse_event(move |event: &gpui::PinchEvent, phase, window, cx| {
+        if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
+            let mut input = pointer_input(
+                None,
+                event.position,
+                origin,
+                event.modifiers,
+                window.scale_factor(),
+            );
+            input.pinch = Some(1.0 + event.delta);
+            if viewport.borrow_mut().feed(input) {
+                cx.notify(view);
+            }
         }
     });
 }
@@ -660,14 +733,12 @@ mod native {
     use anyhow::{Context as _, Result, anyhow};
     use gpui::{
         App, BackgroundExecutor, Bounds, DevicePixels, DispatchEventResult, ForegroundExecutor,
-        GlobalElementId, MouseButton, Pixels, PlatformInput, Point, Window,
-        WindowCompositionSurface, WindowId,
+        GlobalElementId, Pixels, PlatformInput, Point, Window, WindowCompositionSurface, WindowId,
     };
     use windows::Win32::Graphics::DirectComposition::IDCompositionVisual;
     use windows::core::{IUnknown, Interface as _};
 
-    use super::{Gpu, ViewportOwner, scroll_pixels};
-    use crate::ViewportInput;
+    use super::{Gpu, ViewportOwner, pointer_input, scroll_pixels_xy};
 
     /// Input-driven frames are paced to about this interval. A mouse posts
     /// events far faster than a display shows frames, and Mailbox presents
@@ -717,6 +788,10 @@ mod native {
         owner: Weak<RefCell<dyn ViewportOwner>>,
         executor: ForegroundExecutor,
         timers: BackgroundExecutor,
+        /// The surface's top-left in window logical pixels and the window's
+        /// scale factor: input events arrive in window coordinates.
+        origin: Cell<Point<Pixels>>,
+        scale_factor: Cell<f32>,
     }
 
     impl Shared {
@@ -903,6 +978,8 @@ mod native {
                 owner,
                 executor: cx.foreground_executor().clone(),
                 timers: cx.background_executor().clone(),
+                origin: Cell::new(Point::default()),
+                scale_factor: Cell::new(1.0),
             });
             let weak = Rc::downgrade(&shared);
             composition.on_input(surface.id(), move |event| {
@@ -913,35 +990,50 @@ mod native {
                         default_prevented: false,
                     };
                 }
+                let Some(shared) = weak.upgrade() else {
+                    return DispatchEventResult {
+                        propagate: true,
+                        default_prevented: false,
+                    };
+                };
+                let origin = shared.origin.get();
+                let scale = shared.scale_factor.get();
                 let input = match event {
-                    PlatformInput::MouseDown(event) if event.button == MouseButton::Left => {
-                        ViewportInput {
-                            mouse_pos: Some(event.position),
-                            mouse_down: true,
-                            shift: event.modifiers.shift,
-                            scroll: None,
-                        }
+                    PlatformInput::MouseDown(event) => pointer_input(
+                        Some(event.button),
+                        event.position,
+                        origin,
+                        event.modifiers,
+                        scale,
+                    ),
+                    PlatformInput::MouseUp(event) => pointer_input(
+                        None,
+                        event.position,
+                        origin,
+                        event.modifiers,
+                        scale,
+                    ),
+                    PlatformInput::MouseMove(event) => pointer_input(
+                        event.pressed_button,
+                        event.position,
+                        origin,
+                        event.modifiers,
+                        scale,
+                    ),
+                    PlatformInput::Scroll(event) => {
+                        let (scroll_x, scroll, precise) = scroll_pixels_xy(event.delta);
+                        let mut input = pointer_input(
+                            None,
+                            event.position,
+                            origin,
+                            event.modifiers,
+                            scale,
+                        );
+                        input.scroll = Some(scroll);
+                        input.scroll_x = scroll_x;
+                        input.scroll_precise = precise;
+                        input
                     }
-                    PlatformInput::MouseUp(event) if event.button == MouseButton::Left => {
-                        ViewportInput {
-                            mouse_pos: Some(event.position),
-                            mouse_down: false,
-                            shift: event.modifiers.shift,
-                            scroll: None,
-                        }
-                    }
-                    PlatformInput::MouseMove(event) => ViewportInput {
-                        mouse_pos: Some(event.position),
-                        mouse_down: event.dragging(),
-                        shift: event.modifiers.shift,
-                        scroll: None,
-                    },
-                    PlatformInput::Scroll(event) => ViewportInput {
-                        mouse_pos: Some(event.position),
-                        mouse_down: false,
-                        shift: event.modifiers.shift,
-                        scroll: Some(scroll_pixels(event.delta)),
-                    },
                     _ => {
                         return DispatchEventResult {
                             propagate: true,
@@ -953,9 +1045,7 @@ mod native {
                     .upgrade()
                     .is_some_and(|owner| owner.borrow_mut().feed(input));
                 if changed {
-                    if let Some(shared) = weak.upgrade() {
-                        shared.queue_redraw();
-                    }
+                    shared.queue_redraw();
                 }
                 DispatchEventResult {
                     propagate: false,
@@ -974,6 +1064,8 @@ mod native {
         /// chain to match. True when it was resized.
         pub(super) fn place(&self, bounds: Bounds<Pixels>, scale: f32) -> Result<bool> {
             let shared = &self.shared;
+            shared.origin.set(bounds.origin);
+            shared.scale_factor.set(scale);
             let device: Bounds<DevicePixels> = bounds.to_device_pixels(scale);
             if device.size.width.0 <= 0 || device.size.height.0 <= 0 {
                 shared.hide();
