@@ -124,6 +124,64 @@ pub fn write_background(key: &str, bytes: Vec<u8>) {
     });
 }
 
+/// Spawn a background read of every file directly under `dir` (the web
+/// crash-recovery path). The `(key, bytes)` pairs come back on `tx`; a
+/// missing directory sends an empty list.
+pub fn read_all_background(
+    dir: &str,
+    tx: std::sync::mpsc::Sender<Vec<(String, Vec<u8>)>>,
+) {
+    use crate::storage::StorageProvider as _;
+    let dir = dir.to_string();
+    wasm_bindgen_futures::spawn_local(async move {
+        let mut entries = Vec::new();
+        if let Ok(listing) = Opfs.list(&dir).await {
+            for entry in listing {
+                if entry.is_dir {
+                    continue;
+                }
+                if let Ok(bytes) = Opfs.read(&entry.key).await {
+                    entries.push((entry.key, bytes));
+                }
+            }
+        }
+        let _ = tx.send(entries);
+    });
+}
+
+/// Remove one file in the background.
+pub fn remove_background(key: &str) {
+    let key = key.to_string();
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = remove_file(&key).await;
+    });
+}
+
+/// Remove every file directly under `dir` in the background (a clean exit
+/// clears stale autosaves before they could be recovered after a later
+/// crash).
+pub fn clear_background(dir: &str) {
+    use crate::storage::StorageProvider as _;
+    let dir = dir.to_string();
+    wasm_bindgen_futures::spawn_local(async move {
+        let Ok(listing) = Opfs.list(&dir).await else {
+            return;
+        };
+        for entry in listing {
+            if !entry.is_dir {
+                let _ = remove_file(&entry.key).await;
+            }
+        }
+    });
+}
+
+async fn remove_file(key: &str) -> Result<(), String> {
+    let (dir, name) = key.rsplit_once('/').unwrap_or(("", key));
+    let handle = dir_handle(dir, false).await?;
+    let _: JsValue = resolve(handle.remove_entry(name)).await?;
+    Ok(())
+}
+
 /// The bytes of a blob (a `File` is one).
 async fn blob_bytes(blob: &web_sys::Blob) -> Result<Vec<u8>, String> {
     let buffer: JsValue = resolve(blob.array_buffer()).await?;
