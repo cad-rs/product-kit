@@ -27,6 +27,9 @@ pub mod diagnostics;
 #[cfg(target_family = "wasm")]
 pub mod opfs;
 
+#[cfg(target_arch = "wasm32")]
+pub mod local_storage;
+
 #[cfg(not(target_family = "wasm"))]
 pub use atomic::write as atomic_write;
 pub use diagnostics::{

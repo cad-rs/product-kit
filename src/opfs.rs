@@ -114,6 +114,16 @@ async fn resolve<T: JsCast>(promise: Promise) -> Result<T, String> {
     Ok(JsFuture::from(promise).await.map_err(js_error)?.unchecked_into())
 }
 
+/// Spawn a background write to OPFS (the autosave path). The caller does not
+/// wait; a failed write is left to the next autosave attempt.
+pub fn write_background(key: &str, bytes: Vec<u8>) {
+    use crate::storage::StorageProvider as _;
+    let key = key.to_string();
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = Opfs.write(&key, bytes).await;
+    });
+}
+
 /// The bytes of a blob (a `File` is one).
 async fn blob_bytes(blob: &web_sys::Blob) -> Result<Vec<u8>, String> {
     let buffer: JsValue = resolve(blob.array_buffer()).await?;
