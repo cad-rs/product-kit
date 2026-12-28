@@ -91,6 +91,31 @@ impl Location {
         key.insert_str(stem_end, &format!(".{tag}"));
         Location::new(self.provider.as_str(), key)
     }
+
+    /// Whether this names the same file as `other`.
+    ///
+    /// Non-local providers compare their keys. Local paths are compared by
+    /// canonical path when both exist, so a symlink, a relative path and an
+    /// absolute path to one file count as one document; when either path
+    /// cannot be resolved, the keys are compared as written.
+    pub fn same_file(&self, other: &Location) -> bool {
+        if self.provider != other.provider {
+            return false;
+        }
+        if self.provider != LOCAL {
+            return self.key == other.key;
+        }
+        if self.key == other.key {
+            return true;
+        }
+        match (
+            std::fs::canonicalize(&self.key),
+            std::fs::canonicalize(&other.key),
+        ) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for Location {
@@ -139,6 +164,74 @@ pub fn with_extension(name: &str, extensions: &[String]) -> String {
     }
 }
 
+/// The SHA-256 of `bytes`, as a file stamp's content identity.
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).into()
+}
+
+/// A file's size, modification time and (when known) content digest, plus
+/// whether the file is read-only. Used to tell an outside edit from a sync
+/// service touching the timestamp.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    /// The file's size in bytes.
+    pub len: u64,
+    /// Nanoseconds since the Unix epoch, when the platform keeps a time.
+    pub modified_ns: Option<u128>,
+    /// SHA-256 of the content, when the caller has read it.
+    pub sha256: Option<[u8; 32]>,
+    /// The file is read-only on disk (a PDM check-in, a permission bit).
+    pub read_only: bool,
+}
+
+impl FileStamp {
+    /// The stamp of a file's metadata (no digest; use [`Self::with_bytes`]
+    /// once the bytes are read).
+    pub fn from_metadata(meta: &std::fs::Metadata) -> Option<Self> {
+        let modified_ns = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos());
+        meta.is_file().then_some(Self {
+            len: meta.len(),
+            modified_ns,
+            sha256: None,
+            read_only: meta.permissions().readonly(),
+        })
+    }
+
+    /// The stamp of bytes already read: the digest is known, the time is not.
+    pub fn from_bytes(bytes: &[u8], read_only: bool) -> Self {
+        Self {
+            len: bytes.len() as u64,
+            modified_ns: None,
+            sha256: Some(sha256(bytes)),
+            read_only,
+        }
+    }
+
+    /// Add the digest of `bytes` to this metadata stamp.
+    pub fn with_bytes(mut self, bytes: &[u8]) -> Self {
+        self.len = bytes.len() as u64;
+        self.sha256 = Some(sha256(bytes));
+        self
+    }
+
+    /// Whether `current` is a different content than this stamp describes.
+    /// A timestamp-only change with the same digest is not a change.
+    pub fn changed_since(&self, current: &FileStamp) -> bool {
+        if self.len != current.len {
+            return true;
+        }
+        if let (Some(expected), Some(found)) = (self.sha256, current.sha256) {
+            return expected != found;
+        }
+        self.modified_ns != current.modified_ns
+    }
+}
+
 /// One place files can live. Errors are user-readable messages.
 pub trait StorageProvider: Send + Sync {
     /// What the file picker calls this place.
@@ -149,6 +242,18 @@ pub trait StorageProvider: Send + Sync {
     /// or nothing: a write that fails or is cut off must leave the old
     /// content.
     fn write(&self, key: &str, bytes: Vec<u8>) -> StorageFuture<()>;
+    /// The file's current stamp, without reading its content (None: the
+    /// provider keeps no file status, or the file is gone).
+    fn inspect(&self, key: &str) -> StorageFuture<Option<FileStamp>> {
+        let _ = key;
+        Box::pin(std::future::ready(Ok(None)))
+    }
+    /// The SHA-256 of the file's content, for a conflict check after its
+    /// size or time changed.
+    fn digest(&self, key: &str) -> StorageFuture<[u8; 32]> {
+        let _ = key;
+        failed("Content digests are not supported here".to_string())
+    }
     /// The folders and files in the folder `dir` (the root is `""`); the
     /// in-app picker browses with this.
     fn list(&self, dir: &str) -> StorageFuture<Vec<Entry>> {
@@ -204,6 +309,20 @@ impl Storage {
     /// Read the file at `location`.
     pub fn read(&self, location: &Location) -> StorageFuture<Vec<u8>> {
         self.route(location, format!("read {location}"), |p, key| p.read(key))
+    }
+
+    /// The file's current stamp (None: no file status, or the file is gone).
+    pub fn inspect(&self, location: &Location) -> StorageFuture<Option<FileStamp>> {
+        self.route(location, format!("inspect {location}"), |p, key| {
+            p.inspect(key)
+        })
+    }
+
+    /// The SHA-256 of the file's content.
+    pub fn digest(&self, location: &Location) -> StorageFuture<[u8; 32]> {
+        self.route(location, format!("digest {location}"), |p, key| {
+            p.digest(key)
+        })
     }
 
     /// Write `bytes` to the file at `location`.
@@ -312,6 +431,42 @@ mod tests {
         let root = Location::new("opfs", "");
         assert_eq!(root.child("docs").key, "docs");
         assert_eq!(root.child("docs").child("a.rcad").key, "docs/a.rcad");
+    }
+
+    #[test]
+    fn a_timestamp_only_change_is_not_a_content_change() {
+        let expected = FileStamp::from_bytes(b"hello", false);
+        let mut current = expected.clone();
+        current.modified_ns = Some(123);
+        assert!(!expected.changed_since(&current));
+        current.len += 1;
+        assert!(expected.changed_since(&current));
+        let mut other = expected.clone();
+        other.sha256 = Some(sha256(b"other"));
+        assert!(expected.changed_since(&other));
+    }
+
+    #[test]
+    fn local_locations_compare_by_file_identity() {
+        let dir = std::env::temp_dir().join(format!(
+            "rcad_location_identity_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("part.rcad");
+        std::fs::write(&file, b"x").unwrap();
+        let direct = Location::local(&file);
+        let relative = Location::local(dir.join(".").join("part.rcad"));
+        assert!(direct.same_file(&relative));
+        assert!(!direct.same_file(&Location::local(dir.join("other.rcad"))));
+        assert!(!direct.same_file(&Location::new("opfs", file.to_string_lossy())));
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.rcad");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert!(direct.same_file(&Location::local(&link)));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

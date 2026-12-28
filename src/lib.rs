@@ -10,6 +10,7 @@
 pub mod assets;
 pub mod auth_code;
 pub mod crash_probe;
+pub mod design_lock;
 pub mod entitlement_refresh;
 pub mod oauth;
 pub mod pack;
@@ -51,6 +52,6 @@ pub use selfcheck::{report, Check, Summary};
 pub use settings::{Settings, SettingsStore};
 pub use supabase::{current_path, Account, Config, Poll, SignInRequest, SupabaseAccount};
 pub use storage::{
-    failed, has_extension, join_key, split_file_name, with_extension, Entry, Location,
-    Storage, StorageFuture, StorageProvider,
+    failed, has_extension, join_key, sha256, split_file_name, with_extension, Entry, FileStamp,
+    Location, Storage, StorageFuture, StorageProvider,
 };
