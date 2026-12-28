@@ -34,5 +34,13 @@ image = { version = "0.25", default-features = false }
 # GPUI window's composition. The version must match gpui_windows': the native
 # surface handle is handed out as this crate's IUnknown and recovered via
 # Any::downcast.
+[target.'cfg(target_os = "macos")'.dependencies]
+# Edge-drag pointer capture: hide the cursor and detach it from the mouse so a
+# drag keeps producing relative deltas past the screen edge.
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["block2", "NSCursor", "NSEvent", "objc2-core-foundation"] }
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["CGDirectDisplay", "CGError", "CGRemoteOperation", "libc"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = ["Win32_Graphics_DirectComposition"] }

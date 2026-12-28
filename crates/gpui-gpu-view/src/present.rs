@@ -41,6 +41,7 @@ pub use gpu_readback::ReadbackTarget;
 
 #[cfg(not(target_family = "wasm"))]
 use crate::clamped_device_size;
+use crate::pointer_capture::PointerCapture;
 use crate::{shared_gpu, Gpu, ViewportInput};
 
 /// Offscreen targets (texture and readback paths) are capped at this many
@@ -112,17 +113,17 @@ fn local_point(position: gpui::Point<Pixels>, origin: gpui::Point<Pixels>) -> gp
     }
 }
 
-/// Raw GPU-input payload for one pointer event. `button` is the button held
-/// after the event (None for a release or a plain hover).
-fn pointer_input(
+/// Raw GPU-input payload for one pointer event at a viewport-local point.
+/// `button` is the button held after the event (None for a release or a plain
+/// hover).
+fn pointer_input_local(
     button: Option<MouseButton>,
-    position: gpui::Point<Pixels>,
-    origin: gpui::Point<Pixels>,
+    local: gpui::Point<Pixels>,
     modifiers: gpui::Modifiers,
     scale_factor: f32,
 ) -> ViewportInput {
     ViewportInput {
-        mouse_pos: Some(local_point(position, origin)),
+        mouse_pos: Some(local),
         mouse_down: button == Some(MouseButton::Left),
         middle_down: button == Some(MouseButton::Middle),
         right_down: button == Some(MouseButton::Right),
@@ -135,6 +136,48 @@ fn pointer_input(
         scroll_precise: false,
         pinch: None,
     }
+}
+
+/// Raw GPU-input payload for one pointer event in window coordinates.
+fn pointer_input(
+    button: Option<MouseButton>,
+    position: gpui::Point<Pixels>,
+    origin: gpui::Point<Pixels>,
+    modifiers: gpui::Modifiers,
+    scale_factor: f32,
+) -> ViewportInput {
+    pointer_input_local(button, local_point(position, origin), modifiers, scale_factor)
+}
+
+/// A drag locks the pointer once it reaches the window edge (within two
+/// logical pixels, matching the web client's pointer-lock threshold).
+const WINDOW_EDGE_MARGIN_PX: f32 = 2.0;
+
+fn pointer_at_edge(x: f32, y: f32, width: f32, height: f32) -> bool {
+    x <= WINDOW_EDGE_MARGIN_PX
+        || y <= WINDOW_EDGE_MARGIN_PX
+        || x >= width - WINDOW_EDGE_MARGIN_PX
+        || y >= height - WINDOW_EDGE_MARGIN_PX
+}
+
+fn at_window_edge(position: gpui::Point<Pixels>, window: &Window) -> bool {
+    let size = window.viewport_size();
+    pointer_at_edge(
+        position.x.into(),
+        position.y.into(),
+        size.width.into(),
+        size.height.into(),
+    )
+}
+
+fn advance_virtual_pointer(
+    position: gpui::Point<Pixels>,
+    delta: (f32, f32),
+) -> gpui::Point<Pixels> {
+    gpui::Point::new(
+        position.x + gpui::px(delta.0),
+        position.y + gpui::px(delta.1),
+    )
 }
 
 thread_local! {
@@ -176,8 +219,12 @@ pub struct Viewport<C> {
     /// Chosen at the first prepaint that has a device.
     presenter: Option<Presenter>,
     dirty: bool,
-    /// A left-button press began over the viewport and has not been released.
+    /// A button press began over the viewport and has not been released.
     pressed: bool,
+    /// Relative pointer capture after a drag reaches the window edge.
+    capture: PointerCapture,
+    /// Viewport-local virtual pointer position while `capture` is active.
+    capture_pos: Option<gpui::Point<Pixels>>,
 }
 
 impl<C: ViewportContent> Viewport<C> {
@@ -187,7 +234,15 @@ impl<C: ViewportContent> Viewport<C> {
             presenter: None,
             dirty: true,
             pressed: false,
+            capture: PointerCapture::new(),
+            capture_pos: None,
         }
+    }
+
+    /// End any relative pointer capture and restore the cursor/association.
+    fn end_capture(&mut self) {
+        self.capture.end();
+        self.capture_pos = None;
     }
 
     /// The content changed (a new scene, say): the next paint renders a new
@@ -312,6 +367,7 @@ fn listen_pointer<C: ViewportContent>(
             if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
                 window.capture_pointer(hitbox.id);
                 let mut viewport = viewport.borrow_mut();
+                viewport.end_capture();
                 viewport.pressed = true;
                 if viewport.feed(pointer_input(
                     Some(event.button),
@@ -337,7 +393,11 @@ fn listen_pointer<C: ViewportContent>(
             // pointer goes; otherwise only moves over it count.
             let dragging = viewport.pressed && event.pressed_button.is_some();
             if !dragging {
-                // The release happened elsewhere.
+                // The release happened elsewhere (or capture ended): restore
+                // the cursor/association before handling hover.
+                if viewport.pressed || viewport.capture.is_active() {
+                    viewport.end_capture();
+                }
                 viewport.pressed = false;
             }
             let hovered = hitbox.is_hovered(window);
@@ -355,10 +415,33 @@ fn listen_pointer<C: ViewportContent>(
             }
             pointer_inside.set(true);
             let button = if dragging { event.pressed_button } else { None };
-            if viewport.feed(pointer_input(
+            let local = if dragging && viewport.capture.is_active() {
+                // Locked drag: feed a virtual pointer that accumulates the
+                // detach-mode relative deltas, so the orbit never stops at the
+                // physical screen edge.
+                let (dx, dy) = viewport.capture.take_delta().unwrap_or((0.0, 0.0));
+                if dx == 0.0 && dy == 0.0 {
+                    return;
+                }
+                let previous = viewport
+                    .capture_pos
+                    .unwrap_or_else(|| local_point(event.position, origin));
+                let next = advance_virtual_pointer(previous, (dx, dy));
+                viewport.capture_pos = Some(next);
+                next
+            } else {
+                let local = local_point(event.position, origin);
+                if dragging
+                    && at_window_edge(event.position, window)
+                    && viewport.capture.begin()
+                {
+                    viewport.capture_pos = Some(local);
+                }
+                local
+            };
+            if viewport.feed(pointer_input_local(
                 button,
-                event.position,
-                origin,
+                local,
                 event.modifiers,
                 window.scale_factor(),
             )) {
@@ -371,11 +454,23 @@ fn listen_pointer<C: ViewportContent>(
         move |event: &MouseUpEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble {
                 let mut viewport = viewport.borrow_mut();
-                if std::mem::take(&mut viewport.pressed)
-                    && viewport.feed(pointer_input(
+                let was_pressed = std::mem::take(&mut viewport.pressed);
+                let local = if viewport.capture.is_active() {
+                    // Flush any relative movement recorded before the release.
+                    let (dx, dy) = viewport.capture.take_delta().unwrap_or((0.0, 0.0));
+                    let previous = viewport
+                        .capture_pos
+                        .unwrap_or_else(|| local_point(event.position, origin));
+                    let next = advance_virtual_pointer(previous, (dx, dy));
+                    viewport.end_capture();
+                    next
+                } else {
+                    local_point(event.position, origin)
+                };
+                if was_pressed
+                    && viewport.feed(pointer_input_local(
                         None,
-                        event.position,
-                        origin,
+                        local,
                         event.modifiers,
                         window.scale_factor(),
                     ))
@@ -429,6 +524,9 @@ fn listen_pointer<C: ViewportContent>(
     let exit_viewport = viewport;
     window.on_mouse_event(move |event: &gpui::MouseExitEvent, phase, window, cx| {
         if phase != DispatchPhase::Bubble || exit_hitbox.bounds.contains(&event.position) {
+            return;
+        }
+        if exit_viewport.borrow().capture.is_active() {
             return;
         }
         pointer_inside.set(false);
@@ -1170,5 +1268,35 @@ mod native {
             color_space: wgpu::SurfaceColorSpace::Auto,
             view_formats: Vec::new(),
         })
+    }
+}
+
+#[cfg(test)]
+mod pointer_tests {
+    use super::{advance_virtual_pointer, pointer_at_edge};
+    use gpui::{point, px};
+
+    #[test]
+    fn window_edge_uses_a_two_pixel_margin() {
+        assert!(pointer_at_edge(0.0, 300.0, 800.0, 600.0));
+        assert!(pointer_at_edge(1.9, 300.0, 800.0, 600.0));
+        assert!(!pointer_at_edge(2.1, 300.0, 800.0, 600.0));
+        assert!(pointer_at_edge(799.0, 300.0, 800.0, 600.0));
+        assert!(pointer_at_edge(400.0, 0.0, 800.0, 600.0));
+        assert!(pointer_at_edge(400.0, 599.0, 800.0, 600.0));
+        assert!(!pointer_at_edge(400.0, 300.0, 800.0, 600.0));
+    }
+
+    #[test]
+    fn virtual_pointer_accumulates_unbounded_relative_motion() {
+        let mut position = point(px(780.0), px(300.0));
+        for _ in 0..1000 {
+            position = advance_virtual_pointer(position, (4.0, -1.0));
+        }
+        assert_eq!(position, point(px(4780.0), px(-700.0)));
+        assert_eq!(
+            advance_virtual_pointer(point(px(10.0), px(20.0)), (-2.5, 3.0)),
+            point(px(7.5), px(23.0))
+        );
     }
 }

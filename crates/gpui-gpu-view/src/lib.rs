@@ -34,6 +34,7 @@
 //! code with a different input model, and both are now this crate.
 
 mod gpu;
+mod pointer_capture;
 mod present;
 
 use gpui::{Bounds, DevicePixels, Pixels};
