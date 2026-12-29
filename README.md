@@ -10,6 +10,13 @@ drift into two implementations.
   across the browser's origin-private file system, OS paths and cloud stores.
   `write_keeping_old` copies the replaced file aside first; futures are `Send`
   on the desktop and plain on the web.
+- **compute** — the shared compute execution host rules: `WasmTaskPolicy`
+  (`Inline` bounded work on the UI thread vs `Unsupported` on wasm32, where
+  no OS threads exist), `task_execution` resolving the policy for the build
+  target, the cooperative `CancelFlag`, and the transport-neutral control
+  frames (`ComputeRequest` / `ComputeEvent` / `ComputeOutcome`) for a Worker
+  or remote engine host. Both the workbench task manager and the nanobot job
+  queue use these instead of deciding wasm policy twice.
 - **picker** — `FilePicker`, the in-app file picker's state machine (sources,
   breadcrumbs, folder-first listings, save-name rules). Pure logic, fully
   unit-tested; the frameworks draw their own overlays over it.

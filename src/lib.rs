@@ -9,6 +9,7 @@
 
 pub mod assets;
 pub mod auth_code;
+pub mod compute;
 pub mod crash_probe;
 pub mod design_lock;
 pub mod entitlement_refresh;
@@ -42,6 +43,10 @@ pub use entitlement_refresh::{EntitlementAnswer, EntitlementSource, RefreshSched
 
 pub use assets::{AssetSource, ChainedAssets, StaticAssets};
 pub use auth_code::{code_challenge, read_callback, Callback, CallbackEnd};
+pub use compute::{
+    task_execution, CancelFlag, Cancelled, ComputeEvent, ComputeOutcome, ComputeRequest,
+    RequestId, TaskExecution, WasmTaskPolicy,
+};
 #[cfg(not(target_family = "wasm"))]
 pub use crash_probe::{probe_dir, run_phase, ProbeFailure, ProbePhase};
 #[cfg(not(target_family = "wasm"))]
