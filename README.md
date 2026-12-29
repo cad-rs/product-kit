@@ -87,18 +87,3 @@ shared GPU render slot and depends on gpui + wgpu, `gpu-readback` is its
 platform-independent readback target (wgpu only, so headless cores can use it
 without pulling gpui in), and `plugin-host` is the shared Rhai plugin host
 (rhai + toml + serde, no GUI).
-
-## Consumers
-
-Path dependencies from sibling checkouts (the rcad-pro root lays every
-checkout out side by side):
-
-- nanobot (`nanobot/crates/nanobot-ui`, `nanobot-session`, `nanobot-boot`,
-  `nanobot-rhai`): `../../../product-kit`; the GPU slot:
-  `../../../product-kit/crates/gpui-gpu-view`; the plugin host:
-  `../../../product-kit/crates/plugin-host`
-- workbench-rs (`rcad/workbench-rs/crates/workbench-core`,
-  `crates/workbench-api`): `../../../../product-kit`; the GPU slot:
-  `../../../../product-kit/crates/gpui-gpu-view`, the readback target:
-  `../../../../product-kit/crates/gpu-readback`, the plugin host:
-  `../../../../product-kit/crates/plugin-host`

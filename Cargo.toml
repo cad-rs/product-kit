@@ -6,8 +6,7 @@ license = "Proprietary"
 description = "Product infrastructure shared by the rcad frameworks: storage providers, the in-app file picker state, OPFS, atomic writes, i18n and settings mechanics"
 
 # Own workspace: the shared crates consumed by the nanobot harness and the
-# workbench framework through relative path dependencies (every consumer
-# checkout is a sibling under the rcad-pro root). `product-kit` itself is the
+# workbench framework as a Cargo git dependency. `product-kit` itself is the
 # zero-gpui product infrastructure; the `crates/` members are the GPU view
 # slot and its platform-independent readback target.
 [workspace]
