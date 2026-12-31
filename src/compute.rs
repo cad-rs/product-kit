@@ -210,8 +210,18 @@ impl WorkerJob {
     }
 }
 
+/// One event from a submitted [`WorkerJob`]: a control frame, or one binary
+/// chunk of the reply. Blobs travel beside the control plane on the transport
+/// (the browser sends them as transferable buffers), so they are not inside
+/// `ComputeEvent`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WorkerEvent {
+    Control(ComputeEvent),
+    Blob(Vec<u8>),
+}
+
 /// Receives the events of a submitted [`WorkerJob`].
-pub type WorkerEventSink = Box<dyn Fn(ComputeEvent) + Send + Sync>;
+pub type WorkerEventSink = Box<dyn Fn(WorkerEvent) + Send + Sync>;
 
 /// A product-provided Worker host: the thing that actually runs a [`WorkerJob`]
 /// off the UI thread (a Web Worker, a remote engine, a product bridge).
@@ -354,5 +364,27 @@ mod tests {
             NoWorkerHost.submit(job, sink),
             Err("no Worker host is installed".to_string())
         );
+    }
+
+    #[test]
+    fn worker_events_carry_control_and_binary_blobs() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink: WorkerEventSink = {
+            let seen = seen.clone();
+            Box::new(move |event| match event {
+                WorkerEvent::Control(_) => seen.lock().expect("sink").push("control"),
+                WorkerEvent::Blob(bytes) => {
+                    assert_eq!(bytes, vec![1, 2, 3]);
+                    seen.lock().expect("sink").push("blob");
+                }
+            })
+        };
+        sink(WorkerEvent::Control(ComputeEvent::Progress {
+            id: RequestId(1),
+            fraction: None,
+            stage: None,
+        }));
+        sink(WorkerEvent::Blob(vec![1, 2, 3]));
+        assert_eq!(*seen.lock().expect("sink"), vec!["control", "blob"]);
     }
 }
