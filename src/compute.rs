@@ -29,6 +29,13 @@ pub enum WasmTaskPolicy {
     /// Only for bounded work: the job must return promptly. A job that sleeps
     /// or waits indefinitely must stay [`WasmTaskPolicy::Unsupported`].
     Inline,
+    /// Offload the job to the product's Worker host.
+    ///
+    /// The work must be serializable as a [`WorkerJob`]: the host (a Web
+    /// Worker, a remote engine, or a product-internal bridge) runs it off the
+    /// UI thread and reports [`ComputeEvent`]s back. Without an installed
+    /// host the task manager rejects the task with a structured error.
+    Worker,
 }
 
 /// The execution a build will actually use for one task.
@@ -38,6 +45,8 @@ pub enum TaskExecution {
     Thread,
     /// Run the job synchronously on the caller's thread (web inline).
     Inline,
+    /// Run the job on the product's Worker host (web worker / remote engine).
+    Worker,
     /// This target has no way to run the task.
     Unavailable,
 }
@@ -52,6 +61,7 @@ pub fn task_execution(web: WasmTaskPolicy) -> TaskExecution {
     {
         match web {
             WasmTaskPolicy::Inline => TaskExecution::Inline,
+            WasmTaskPolicy::Worker => TaskExecution::Worker,
             WasmTaskPolicy::Unsupported => TaskExecution::Unavailable,
         }
     }
@@ -158,6 +168,72 @@ impl CancelFlag {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cancelled;
 
+/// One job submitted to a [`WorkerTaskHost`].
+///
+/// The control frame is [`ComputeRequest`]-shaped; `blobs` travel beside it
+/// on the transport (the browser sends them as transferable buffers). The
+/// method is domain-owned: a workbench plugin task uses `"plugin.invoke"`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkerJob {
+    pub id: RequestId,
+    pub method: String,
+    #[serde(default)]
+    pub arguments: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blobs: Vec<Vec<u8>>,
+}
+
+impl WorkerJob {
+    #[must_use]
+    pub fn call(id: RequestId, method: impl Into<String>, arguments: serde_json::Value) -> Self {
+        Self {
+            id,
+            method: method.into(),
+            arguments,
+            blobs: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_blobs(mut self, blobs: Vec<Vec<u8>>) -> Self {
+        self.blobs = blobs;
+        self
+    }
+
+    #[must_use]
+    pub fn request(&self) -> ComputeRequest {
+        ComputeRequest::Call {
+            id: self.id,
+            method: self.method.clone(),
+            arguments: self.arguments.clone(),
+        }
+    }
+}
+
+/// Receives the events of a submitted [`WorkerJob`].
+pub type WorkerEventSink = Box<dyn Fn(ComputeEvent) + Send + Sync>;
+
+/// A product-provided Worker host: the thing that actually runs a [`WorkerJob`]
+/// off the UI thread (a Web Worker, a remote engine, a product bridge).
+pub trait WorkerTaskHost: Send + Sync {
+    /// Submit `job`; `events` receives progress / log / finished frames.
+    fn submit(&self, job: WorkerJob, events: WorkerEventSink) -> Result<(), String>;
+
+    /// Cooperative cancellation for a submitted job.
+    fn cancel(&self, _id: RequestId) {}
+}
+
+/// The default host: no Worker is installed. A Worker task fails with a
+/// structured error instead of blocking or panicking.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoWorkerHost;
+
+impl WorkerTaskHost for NoWorkerHost {
+    fn submit(&self, _job: WorkerJob, _events: WorkerEventSink) -> Result<(), String> {
+        Err("no Worker host is installed".to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,6 +303,10 @@ mod tests {
         if cfg!(target_arch = "wasm32") {
             assert_eq!(task_execution(WasmTaskPolicy::Inline), TaskExecution::Inline);
             assert_eq!(
+                task_execution(WasmTaskPolicy::Worker),
+                TaskExecution::Worker
+            );
+            assert_eq!(
                 task_execution(WasmTaskPolicy::Unsupported),
                 TaskExecution::Unavailable
             );
@@ -236,9 +316,43 @@ mod tests {
                 TaskExecution::Thread
             );
             assert_eq!(
+                task_execution(WasmTaskPolicy::Worker),
+                TaskExecution::Thread
+            );
+            assert_eq!(
                 task_execution(WasmTaskPolicy::Unsupported),
                 TaskExecution::Thread
             );
         }
+    }
+
+    #[test]
+    fn a_worker_job_builds_its_control_frame() {
+        let job = WorkerJob::call(
+            RequestId(4),
+            "plugin.invoke",
+            serde_json::json!({ "plugin_id": "com.rcad.inspect" }),
+        )
+        .with_blobs(vec![vec![1, 2, 3]]);
+        assert_eq!(
+            job.request(),
+            ComputeRequest::Call {
+                id: RequestId(4),
+                method: "plugin.invoke".to_string(),
+                arguments: serde_json::json!({ "plugin_id": "com.rcad.inspect" }),
+            }
+        );
+        let json = serde_json::to_string(&job).expect("encode");
+        assert_eq!(serde_json::from_str::<WorkerJob>(&json).expect("decode"), job);
+    }
+
+    #[test]
+    fn a_missing_worker_host_refuses_the_job() {
+        let job = WorkerJob::call(RequestId(1), "plugin.invoke", serde_json::Value::Null);
+        let sink: WorkerEventSink = Box::new(|_| {});
+        assert_eq!(
+            NoWorkerHost.submit(job, sink),
+            Err("no Worker host is installed".to_string())
+        );
     }
 }

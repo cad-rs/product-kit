@@ -45,7 +45,8 @@ pub use assets::{AssetSource, ChainedAssets, StaticAssets};
 pub use auth_code::{code_challenge, read_callback, Callback, CallbackEnd};
 pub use compute::{
     task_execution, CancelFlag, Cancelled, ComputeEvent, ComputeOutcome, ComputeRequest,
-    RequestId, TaskExecution, WasmTaskPolicy,
+    NoWorkerHost, RequestId, TaskExecution, WasmTaskPolicy, WorkerEventSink, WorkerJob,
+    WorkerTaskHost,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use crash_probe::{probe_dir, run_phase, ProbeFailure, ProbePhase};
