@@ -20,6 +20,7 @@ pub mod selfcheck;
 pub mod settings;
 pub mod storage;
 pub mod supabase;
+pub mod wasm_plugin;
 
 #[cfg(not(target_family = "wasm"))]
 pub mod atomic;
