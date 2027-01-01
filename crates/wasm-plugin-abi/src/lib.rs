@@ -146,6 +146,14 @@ pub struct RibbonGroup {
     /// Command ids, in display order.
     #[serde(default)]
     pub entries: Vec<String>,
+    /// The ribbon tab to contribute the group to (its stable tab id, e.g.
+    /// `"rcad.part"` or `"rcad.sheetmetal"`). When set and that tab exists
+    /// the group joins it, so a plugin extends an existing product tab
+    /// instead of creating its own; when set and the tab is unknown the host
+    /// creates it with this group. `None` (the default) puts the group on the
+    /// plugin's own tab (`plugin.<plugin id>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<String>,
 }
 
 /// The reply envelope of `plugin_invoke`. A handler never panics across the
@@ -297,6 +305,7 @@ mod tests {
                 id: "example.inspect".to_string(),
                 label: "Inspect".to_string(),
                 entries: vec!["example.inspect.summary".to_string()],
+                tab: None,
             }],
             panels: Vec::new(),
         };
@@ -307,8 +316,43 @@ mod tests {
     }
 
     #[test]
-    fn the_budget_defaults_and_clamps_to_the_host_ceiling() {
-        let default = PluginBudget::default();
+    fn a_ribbon_group_can_target_an_existing_tab() {
+        let manifest: PluginManifest = serde_json::from_value(json!({
+            "schema": MANIFEST_SCHEMA,
+            "abi_version": ABI_VERSION,
+            "id": "com.example.advanced_sheetmetal",
+            "plugin_version": "0.1.0",
+            "name": "Advanced Sheetmetal",
+            "entry": "advanced_bg.wasm",
+            "commands": [{
+                "id": "example.advanced.stamp",
+                "title": "Stamp",
+                "group": "sheetmetal",
+                "input_schema": { "type": "object" }
+            }],
+            "ribbon": [{
+                "id": "example.advanced",
+                "label": "Advanced",
+                "entries": ["example.advanced.stamp"],
+                "tab": "rcad.sheetmetal"
+            }]
+        }))
+        .expect("manifest with a tab target parses");
+        assert_eq!(manifest.validate(), Ok(()));
+        assert_eq!(manifest.ribbon[0].tab.as_deref(), Some("rcad.sheetmetal"));
+        let round_trip: PluginManifest =
+            serde_json::from_str(&manifest_json(&manifest)).expect("round trip");
+        assert_eq!(round_trip, manifest);
+
+        // A manifest without the field keeps working (default None).
+        let mut plain = manifest_json(&manifest);
+        plain = plain.replace(",\"tab\":\"rcad.sheetmetal\"", "");
+        let parsed: PluginManifest = serde_json::from_str(&plain).expect("legacy manifest");
+        assert_eq!(parsed.ribbon[0].tab, None);
+    }
+
+    #[test]
+    fn the_budget_defaults_and_clamps_to_the_host_ceiling() {        let default = PluginBudget::default();
         assert!(default.is_default());
         let resolved = default.resolved();
         assert_eq!(resolved.fuel, PluginBudget::DEFAULT_FUEL);
@@ -391,6 +435,7 @@ mod tests {
                 id: "example.demo".to_string(),
                 label: "Demo".to_string(),
                 entries: vec!["example.demo.run".to_string()],
+                tab: None,
             }],
             panels: Vec::new(),
         };
