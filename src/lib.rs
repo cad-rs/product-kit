@@ -31,6 +31,9 @@ pub mod opfs;
 #[cfg(target_arch = "wasm32")]
 pub mod local_storage;
 
+#[cfg(target_arch = "wasm32")]
+pub mod web_worker;
+
 #[cfg(not(target_family = "wasm"))]
 pub use atomic::write as atomic_write;
 pub use diagnostics::{
@@ -64,3 +67,5 @@ pub use storage::{
     failed, has_extension, join_key, sha256, split_file_name, with_extension, Entry, FileStamp,
     Location, Storage, StorageFuture, StorageProvider,
 };
+#[cfg(target_arch = "wasm32")]
+pub use web_worker::WebWorkerHost;

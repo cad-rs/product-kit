@@ -1,0 +1,20 @@
+[package]
+name = "wasm-plugin-abi"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Neutral versioned ABI for out-of-process WebAssembly plugins: manifest, budget, command/ribbon/panel declarations, invoke envelope and host bridge"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+
+[features]
+# The `rcadHost.call` wasm bridge. A raw-ABI build turns this off so the
+# module carries no wasm-bindgen imports and can be loaded by wasmtime or a
+# hand-written JS host.
+default = ["bindgen-host"]
+bindgen-host = []

@@ -8,9 +8,16 @@ description = "Product infrastructure shared by the rcad frameworks: storage pro
 # Own workspace: the shared crates consumed by the nanobot harness and the
 # workbench framework as a Cargo git dependency. `product-kit` itself is the
 # zero-gpui product infrastructure; the `crates/` members are the GPU view
-# slot and its platform-independent readback target.
+# slot and its platform-independent readback target, the Rhai plugin host,
+# and the neutral wasm plugin ABI + wasmtime sandbox.
 [workspace]
-members = ["crates/gpu-readback", "crates/gpui-gpu-view", "crates/plugin-host"]
+members = [
+    "crates/gpu-readback",
+    "crates/gpui-gpu-view",
+    "crates/plugin-host",
+    "crates/wasm-plugin-abi",
+    "crates/wasm-plugin-runtime",
+]
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
@@ -47,10 +54,14 @@ web-sys = { version = "0.3", features = [
     "FileSystemHandleKind",
     "FileSystemWritableFileStream",
     "Location",
+    "MessageEvent",
     "Navigator",
     "Storage",
     "StorageManager",
     "Window",
+    "Worker",
+    "WorkerOptions",
+    "WorkerType",
 ] }
 
 [dev-dependencies]
