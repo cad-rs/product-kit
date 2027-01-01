@@ -1,22 +1,15 @@
-//! The desktop wasmtime host for raw-ABI WebAssembly plugins.
-//!
-//! The plugin is the same `.wasm` the raw JS host loads: it exports
-//! `rcad_alloc` / `rcad_dealloc` / `rcad_plugin_info` /
-//! `rcad_plugin_invoke`, and imports `env.rcad_host_call`. This crate
-//! instantiates it in a wasmtime `Store`, implements the host call with a
-//! [`HostBridge`], and returns the manifest / command envelope as JSON.
-//!
-//! The host owns all domain state: a plugin only ever sees the read-only
-//! slices the [`HostBridge`] answers. The wire symbol names retain the
-//! `rcad_` prefix as the version-1 raw ABI.
+//! Wasmtime sandbox for raw-ABI WebAssembly plugins: fuel, epoch wall-clock
+//! and linear-memory budgets over the shared ABI (exports `rcad_alloc` /
+//! `rcad_dealloc` / `rcad_plugin_info` / `rcad_plugin_invoke`, imports
+//! `env.rcad_host_call`).
 
 use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use serde_json::Value;
 use wasm_plugin_abi::host::HostBridge;
 use wasm_plugin_abi::{PluginBudget, PluginManifest, ResolvedBudget};
-use serde_json::Value;
 use wasmtime::{
     Caller, Config, Engine, Instance, Memory, Module, OptLevel, Store, StoreLimits,
     StoreLimitsBuilder, Trap, TypedFunc,
@@ -65,12 +58,7 @@ fn unpack(packed: u64) -> (u32, u32) {
     ((packed & 0xffff_ffff) as u32, (packed >> 32) as u32)
 }
 
-fn read_str(
-    memory: &[u8],
-    ptr: u32,
-    len: u32,
-    what: &str,
-) -> Result<String, wasmtime::Error> {
+fn read_str(memory: &[u8], ptr: u32, len: u32, what: &str) -> Result<String, wasmtime::Error> {
     let start = ptr as usize;
     let end = start.saturating_add(len as usize);
     let bytes = memory
@@ -144,9 +132,7 @@ impl Plugin {
         store
             .set_fuel(budget.fuel)
             .map_err(|error| format!("fuel: {error}"))?;
-        // The epoch deadline defaults to "already elapsed" once epoch
-        // interruption is enabled; hold it far off during instantiation and
-        // arm a fresh one per call.
+        // Hold the epoch deadline off until a call arms it.
         store.set_epoch_deadline(u64::MAX / 2);
         let instance = linker
             .instantiate(&mut store, &self.module)
@@ -219,9 +205,8 @@ impl PluginInstance {
         Ok(())
     }
 
-    /// Run `call` under the fuel and wall-clock budget. A spinning plugin
-    /// traps on fuel exhaustion; a wall-clock overrun is interrupted by a
-    /// watchdog incrementing the engine epoch.
+    /// Run `call` under the fuel and wall-clock budget; a watchdog increments
+    /// the engine epoch on overrun.
     fn guarded<T>(
         store: &mut Store<HostState>,
         engine: &Engine,
@@ -293,9 +278,18 @@ impl PluginInstance {
             ..
         } = self;
         let bytes = Self::guarded(store, &engine, budget, "rcad_plugin_invoke", |store| {
-            let alloc_len = |store: &mut Store<HostState>, bytes: &[u8]| -> Result<u32, wasmtime::Error> {
+            let alloc_len = |store: &mut Store<HostState>,
+                             bytes: &[u8]|
+             -> Result<u32, wasmtime::Error> {
                 let ptr = alloc.call(&mut *store, bytes.len() as u32)?;
-                memory.data_mut(&mut *store)[ptr as usize..][..bytes.len()]
+                let start = ptr as usize;
+                let end = start
+                    .checked_add(bytes.len())
+                    .ok_or_else(|| wasmtime::Error::msg("plugin alloc is outside guest memory"))?;
+                memory
+                    .data_mut(&mut *store)
+                    .get_mut(start..end)
+                    .ok_or_else(|| wasmtime::Error::msg("plugin alloc is outside guest memory"))?
                     .copy_from_slice(bytes);
                 Ok(ptr)
             };
@@ -387,7 +381,15 @@ fn rcad_host_call(
         .ok_or_else(|| wasmtime::Error::msg("plugin does not export rcad_alloc"))?
         .typed::<u32, u32>(&caller)?;
     let ptr = alloc.call(&mut caller, bytes.len() as u32)?;
-    memory.data_mut(&mut caller)[ptr as usize..][..bytes.len()].copy_from_slice(&bytes);
+    let start = ptr as usize;
+    let end = start
+        .checked_add(bytes.len())
+        .ok_or_else(|| wasmtime::Error::msg("plugin alloc is outside guest memory"))?;
+    memory
+        .data_mut(&mut caller)
+        .get_mut(start..end)
+        .ok_or_else(|| wasmtime::Error::msg("plugin alloc is outside guest memory"))?
+        .copy_from_slice(&bytes);
     Ok(pack(ptr, bytes.len() as u32) as i64)
 }
 
@@ -485,6 +487,25 @@ mod tests {
             Err(error) => error,
         };
         assert!(error.to_lowercase().contains("memory"), "{error}");
+    }
+
+    #[test]
+    fn an_out_of_range_allocator_is_an_error_not_a_host_panic() {
+        let plugin = from_wat(
+            r#"(module
+                (memory (export "memory") 1)
+                (func (export "rcad_alloc") (param i32) (result i32) i32.const 65536)
+                (func (export "rcad_dealloc") (param i32 i32))
+                (func (export "rcad_plugin_info") (result i64) (i64.const 0))
+                (func (export "rcad_plugin_invoke") (param i32 i32 i32 i32) (result i64)
+                    (i64.const 0))
+            )"#,
+        );
+        let mut instance = plugin
+            .instantiate_with_budget(NoHost, PluginBudget::default())
+            .expect("instantiate");
+        let error = instance.invoke("echo", "{}").expect_err("bad alloc");
+        assert!(error.contains("outside guest memory"), "{error}");
     }
 
     #[test]

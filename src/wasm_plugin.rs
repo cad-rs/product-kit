@@ -1,11 +1,6 @@
-//! Host-side policy helpers for WebAssembly plugins: catalog validation,
-//! persisted setting keys, content-hash approval and schema-driven argument
-//! prompts.
-//!
-//! Everything here is a pure function over the neutrally typed
-//! `wasm-plugin-abi` contract and plain string argument maps, so the
-//! workbench shell and the harness share the same policy without depending on
-//! each other or on a workbench `CommandArgs` type.
+//! Host-side policy for WebAssembly plugins: catalog validation, setting
+//! keys, content-hash approval and schema-driven argument prompts, over
+//! `wasm-plugin-abi` types and plain string argument maps.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -71,9 +66,7 @@ pub fn approval_step(
         format!("权限 {}", permissions.join("、"))
     };
     ApprovalStep::Prompt {
-        label: format!(
-            "批准插件「{plugin_name}」（{plugin_id}）· {permissions} · sha256 {sha256}"
-        ),
+        label: format!("批准插件「{plugin_name}」（{plugin_id}）· {permissions} · sha256 {sha256}"),
     }
 }
 
@@ -229,11 +222,7 @@ pub fn take_pending(store: &PendingArguments, command_id: &str) -> Map<String, V
 }
 
 /// Save a command's partial inputs for the next prompt commit.
-pub fn stash_pending(
-    store: &PendingArguments,
-    command_id: String,
-    pending: Map<String, Value>,
-) {
+pub fn stash_pending(store: &PendingArguments, command_id: String, pending: Map<String, Value>) {
     let mut guard = store
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -371,12 +360,12 @@ mod tests {
         let hash = "a".repeat(64);
         assert!(validate_catalog_entry("com.example.demo", &manifest, &hash).is_ok());
 
-        let mismatch = validate_catalog_entry("com.example.other", &manifest, &hash)
-            .expect_err("id mismatch");
+        let mismatch =
+            validate_catalog_entry("com.example.other", &manifest, &hash).expect_err("id mismatch");
         assert!(mismatch.contains("does not match"), "{mismatch}");
 
-        let bad_hash = validate_catalog_entry("com.example.demo", &manifest, "nope")
-            .expect_err("bad hash");
+        let bad_hash =
+            validate_catalog_entry("com.example.demo", &manifest, "nope").expect_err("bad hash");
         assert!(bad_hash.contains("sha256"), "{bad_hash}");
 
         let mut invalid = manifest;
@@ -424,14 +413,7 @@ mod tests {
             }
             other => panic!("expected prompt, got {other:?}"),
         }
-        match approval_step(
-            "com.rcad.hello",
-            "示例",
-            &[],
-            "new",
-            &args(&[]),
-            "old",
-        ) {
+        match approval_step("com.rcad.hello", "示例", &[], "new", &args(&[]), "old") {
             ApprovalStep::Prompt { label } => assert!(label.contains("无文档权限"), "{label}"),
             other => panic!("expected prompt for a changed hash, got {other:?}"),
         }
@@ -453,7 +435,11 @@ mod tests {
         assert_eq!(fields.len(), 1);
         assert_eq!(fields[0].key, "size");
         assert_eq!(fields[0].default, "20.0");
-        assert!(fields[0].label.contains("添加长方体"), "{}", fields[0].label);
+        assert!(
+            fields[0].label.contains("添加长方体"),
+            "{}",
+            fields[0].label
+        );
         assert!(fields[0].label.contains("边长"), "{}", fields[0].label);
 
         let ordered = command_with_schema(json!({
@@ -581,10 +567,7 @@ mod tests {
         let mut pending = Map::new();
         pending.insert("radius".to_string(), json!(12.0));
         stash_pending(&store, "example.demo.run".to_string(), pending.clone());
-        assert_eq!(
-            take_pending(&store, "example.demo.run"),
-            pending
-        );
+        assert_eq!(take_pending(&store, "example.demo.run"), pending);
         assert!(take_pending(&store, "example.demo.run").is_empty());
     }
 }

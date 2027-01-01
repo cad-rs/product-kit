@@ -1,17 +1,8 @@
-//! The neutral host <-> WebAssembly plugin ABI.
+//! Neutral host <-> WebAssembly plugin ABI: manifest, budget, commands,
+//! ribbon/panel specs, invoke envelope and host bridge.
 //!
-//! The host owns the document, the domain state and the UI. A plugin is a
-//! separate wasm module that contributes **commands + ribbon groups + panels**
-//! and executes a command against a request the host serialized. There is no
-//! shared Rust type across the boundary: the only contract is the JSON
-//! envelopes below plus the two exported entry points (`plugin_info`,
-//! `plugin_invoke`).
-//!
-//! This crate carries no domain types: a product builds its own snapshot /
-//! query layer on top of the generic [`host::HostBridge`]. The established
-//! wire identifiers (`rcad-wasm-plugin`, `rcadHost`, `rcad_*` raw exports) are
-//! kept as the version-1 protocol names so existing plugins stay binary
-//! compatible.
+//! Wire identifiers (`rcad-wasm-plugin`, `rcadHost`, `rcad_*`) are kept as
+//! version-1 protocol names.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -60,7 +51,10 @@ impl PluginBudget {
     /// host ceiling.
     pub fn resolved(&self) -> ResolvedBudget {
         ResolvedBudget {
-            fuel: self.fuel.unwrap_or(Self::DEFAULT_FUEL).clamp(1, Self::MAX_FUEL),
+            fuel: self
+                .fuel
+                .unwrap_or(Self::DEFAULT_FUEL)
+                .clamp(1, Self::MAX_FUEL),
             memory_mb: self
                 .memory_mb
                 .unwrap_or(Self::DEFAULT_MEMORY_MB)
@@ -77,10 +71,6 @@ impl PluginBudget {
 pub const ABI_VERSION: u32 = 1;
 /// The manifest `schema` value; the host rejects anything else.
 pub const MANIFEST_SCHEMA: &str = "rcad-wasm-plugin";
-/// The export that answers the manifest JSON.
-pub const ENTRYPOINT_INFO: &str = "plugin_info";
-/// The export that runs one command: `(command, args_json) -> envelope_json`.
-pub const ENTRYPOINT_INVOKE: &str = "plugin_invoke";
 
 /// The manifest a plugin returns from `plugin_info`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

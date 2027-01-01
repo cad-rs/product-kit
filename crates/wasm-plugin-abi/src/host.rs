@@ -1,14 +1,5 @@
-//! The host-call half of the ABI.
-//!
-//! A plugin does not hold domain state: it asks the host for the slice it
-//! needs through `HostBridge::call`, and the host decides what the call sees
-//! (the active document, the selection, a scratch copy). The wire shape is a
-//! JSON request and a `HostReply` envelope, so an error is data, not a trap.
-//!
-//! On wasm the bridge is the `rcadHost.call(service, method, payload)` JS
-//! global installed by the host loader; the loader always installs a default
-//! that answers `{ ok: false, error: "no host bridge" }`, so a plugin can
-//! still be instantiated and report a structured failure.
+//! Host-call bridge: `HostBridge::call` returns a JSON [`HostReply`].
+//! On wasm it forwards to the `rcadHost.call` JS global.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -130,8 +121,8 @@ mod tests {
                 Ok(HostReply::err("denied"))
             }
         }
-        let error = call::<_, _, Value>(&Refusing, "demo", "demo.echo", &json!({}))
-            .expect_err("denied");
+        let error =
+            call::<_, _, Value>(&Refusing, "demo", "demo.echo", &json!({})).expect_err("denied");
         assert_eq!(error, "denied");
     }
 }

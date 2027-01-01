@@ -1,15 +1,9 @@
-//! The web [`WorkerTaskHost`]: one module Worker per job, running a plugin's
-//! wasm-bindgen package. The worker is terminated when the job finishes, is
-//! cancelled, or exceeds its wall-clock budget.
+//! Module-Worker [`WorkerTaskHost`]: one Worker per plugin job, terminated on
+//! finish, cancel or wall-clock timeout. Handles live in a thread-local map
+//! because `web_sys::Worker` is `!Send`/`!Sync`.
 //!
-//! The host owns no worker itself: the `Worker` handles live in a
-//! thread-local map, because `web_sys::Worker` is `!Send`/`!Sync` and the
-//! [`WorkerTaskHost`] contract requires the host to be `Send + Sync`.
-//!
-//! Protocol (main -> worker): `{ id, method: "plugin.invoke", arguments:
-//! { plugin_id, command, arguments } }`.
-//! (worker -> main): `{ type: "control", event: <ComputeEvent JSON> }` or
-//! `{ type: "blob", data: ArrayBuffer }`.
+//! main -> worker: `{ id, method: "plugin.invoke", arguments }`.
+//! worker -> main: `{ type: "control", event }` or `{ type: "blob", data }`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -110,9 +104,7 @@ impl WorkerTaskHost for WebWorkerHost {
                                         .get("text")
                                         .and_then(|value| value.as_str())
                                         .unwrap_or("ok");
-                                    web_sys::console::log_1(
-                                        &format!("plugin: {text}").into(),
-                                    );
+                                    web_sys::console::log_1(&format!("plugin: {text}").into());
                                 }
                                 ComputeOutcome::Failed { error } => {
                                     web_sys::console::warn_1(
@@ -178,12 +170,10 @@ impl WorkerTaskHost for WebWorkerHost {
                 }));
             });
             if let Some(window) = web_sys::window() {
-                if let Ok(handle) = window
-                    .set_timeout_with_callback_and_timeout_and_arguments_0(
-                        timeout_cb.unchecked_ref(),
-                        timeout_ms.min(i32::MAX as u32) as i32,
-                    )
-                {
+                if let Ok(handle) = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+                    timeout_cb.unchecked_ref(),
+                    timeout_ms.min(i32::MAX as u32) as i32,
+                ) {
                     TIMEOUTS.with(|timeouts| {
                         timeouts.borrow_mut().insert(id, handle);
                     });
