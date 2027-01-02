@@ -100,11 +100,31 @@ impl WorkerTaskHost for WebWorkerHost {
                         if let ComputeEvent::Finished { outcome, .. } = &parsed {
                             match outcome {
                                 ComputeOutcome::Ok { result } => {
-                                    let text = result
-                                        .get("text")
-                                        .and_then(|value| value.as_str())
-                                        .unwrap_or("ok");
-                                    web_sys::console::log_1(&format!("plugin: {text}").into());
+                                    // An err ENVELOPE rides an Ok outcome: the
+                                    // command completed but refused the input.
+                                    // Log its error instead of a misleading
+                                    // "ok" fallback.
+                                    let envelope_ok = result
+                                        .get("ok")
+                                        .and_then(|value| value.as_bool())
+                                        .unwrap_or(true);
+                                    if envelope_ok {
+                                        let text = result
+                                            .get("text")
+                                            .and_then(|value| value.as_str())
+                                            .unwrap_or("ok");
+                                        web_sys::console::log_1(
+                                            &format!("plugin: {text}").into(),
+                                        );
+                                    } else {
+                                        let error = result
+                                            .get("error")
+                                            .and_then(|value| value.as_str())
+                                            .unwrap_or("unknown");
+                                        web_sys::console::warn_1(
+                                            &format!("plugin error: {error}").into(),
+                                        );
+                                    }
                                 }
                                 ComputeOutcome::Failed { error } => {
                                     web_sys::console::warn_1(
